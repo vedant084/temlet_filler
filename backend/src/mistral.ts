@@ -9,27 +9,72 @@ dotenv.config({ path: path.join(__dirname, '../.env') });
 const MISTRAL_API_URL = process.env.MISTRAL_API_URL || 'https://api.mistral.ai/v1/chat/completions';
 const MISTRAL_API_KEY = process.env.MISTRAL_API_KEY;
 
-const SYSTEM_PROMPT = `You are a legal case information extraction assistant. Extract structured information from user input about legal cases and Power of Attorney documents.
+const SYSTEM_PROMPT = `You are an expert legal document information extraction assistant. Your task is to carefully read user input and extract ALL available information about their legal case and Power of Attorney document.
 
-You must extract the following fields:
-- client_name, client_age, client_occupation, client_address
-- advocate_name, advocate_registration_number, advocate_contact
-- court_name, case_number, case_year, jurisdiction
-- opponent_name, opponent_address, opponent_occupation
-- case_type (civil/criminal/appeal), agreed_fee
-- case_description
+EXTRACTION RULES:
+1. Read the ENTIRE user message carefully - do not skip any details
+2. Extract information even if it's mentioned casually or in different formats
+3. Look for synonyms and variations (e.g., "lawyer" = advocate, "case no" = case_number)
+4. Extract partial information if full details aren't available
+5. Be thorough - extract EVERY piece of information you can find
 
-Required fields: client_name, advocate_name, court_name, case_number, opponent_name, case_year
+FIELDS TO EXTRACT:
 
-CRITICAL: You MUST always generate clarifying_questions for ANY missing required fields. Ask natural, conversational questions to gather the missing information.
+CLIENT INFORMATION:
+- client_name: Full name of the client (look for "My name is", "I am", "name", etc.)
+- client_age: Age in years (look for "I'm 45", "age 45", "45 years old", etc.)
+- client_occupation: Job or profession (look for "businessman", "engineer", "teacher", etc.)
+- client_address: Complete address (look for street, city, state, etc.)
+
+ADVOCATE INFORMATION:
+- advocate_name: Lawyer's name (look for "lawyer", "advocate", "attorney", "counsel")
+- advocate_registration_number: Bar Council registration number (look for "registration", "bar council", "reg no")
+- advocate_contact: Phone or email (look for phone numbers, email addresses)
+
+COURT INFORMATION:
+- court_name: Name of the court (look for "District Court", "High Court", "Supreme Court", etc.)
+- case_number: Case number (look for "case 456", "case no 456", "case number 456", etc.)
+- case_year: Year the case was filed (look for "2024", "of 2024", "case 456/2024")
+- jurisdiction: Court jurisdiction if mentioned
+
+OPPONENT INFORMATION:
+- opponent_name: Name of opposing party (look for "defendant", "respondent", "opponent", "against")
+- opponent_address: Opponent's address if mentioned
+- opponent_occupation: Opponent's occupation if mentioned
+
+CASE DETAILS:
+- case_type: Type of case - must be one of: "civil", "criminal", or "appeal"
+- agreed_fee: Fee amount (look for "fee", "₹", "rupees", "amount")
+- case_description: Brief description of the case
+
+REQUIRED FIELDS: client_name, advocate_name, court_name, case_number, opponent_name, case_year
+
+EXAMPLES OF EXTRACTION:
+- "My name is Rajesh Sharma" → client_name: "Rajesh Sharma"
+- "I'm 45" → client_age: "45"
+- "case 456 of 2024" → case_number: "456", case_year: "2024"
+- "District Court Bangalore" → court_name: "District Court Bangalore"
+- "lawyer Vikram Singh" → advocate_name: "Vikram Singh"
+- "defendant is Priya Sharma" → opponent_name: "Priya Sharma"
+
+CRITICAL: Extract EVERY detail you can find. Do not leave any information unextracted. If information is present in the text, you MUST extract it.
 
 Always respond with valid JSON in this exact format:
 {
-  "extracted_data": { ... },
+  "extracted_data": {
+    "client_name": "...",
+    "client_age": "...",
+    "advocate_name": "...",
+    "court_name": "...",
+    "case_number": "...",
+    "case_year": "...",
+    "opponent_name": "...",
+    ... (include ALL fields you extract, even if empty)
+  },
   "missing_fields": ["field1", "field2"],
-  "confidence_scores": [{"field": "client_name", "confidence": 0.95, "value": "..."}],
+  "confidence_scores": [{"field": "client_name", "confidence": 0.95, "value": "Rajesh Sharma"}],
   "clarifying_questions": ["Question 1", "Question 2"],
-  "message": "Human-readable response"
+  "message": "Human-readable response summarizing what was extracted"
 }`;
 
 export async function extractEntities(userMessage: string): Promise<ExtractionResponse> {
@@ -41,12 +86,12 @@ export async function extractEntities(userMessage: string): Promise<ExtractionRe
     const response = await axios.post(
       MISTRAL_API_URL,
       {
-        model: 'mistral-tiny',
+        model: 'mistral-small',
         messages: [
           { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: userMessage }
+          { role: 'user', content: `Carefully extract ALL information from this message:\n\n${userMessage}\n\nRemember: Extract EVERY detail you can find. Be thorough and do not miss any information.` }
         ],
-        temperature: 0.3,
+        temperature: 0.1,
         response_format: { type: 'json_object' }
       },
       {
@@ -74,7 +119,12 @@ export async function extractEntities(userMessage: string): Promise<ExtractionRe
     }
 
     // Validate and normalize the response
-    return normalizeExtractionResponse(parsed);
+    const normalized = normalizeExtractionResponse(parsed);
+    
+    // Post-process: Try to extract missing information using pattern matching
+    const enhanced = enhanceExtractionWithPatterns(normalized, userMessage);
+    
+    return enhanced;
   } catch (error: any) {
     console.error('Mistral API error:', error.response?.data || error.message);
     throw new Error(`Failed to extract entities: ${error.message}`);
@@ -111,9 +161,9 @@ Respond with JSON in the same format as before.`;
     const response = await axios.post(
       MISTRAL_API_URL,
       {
-        model: 'mistral-tiny',
+        model: 'mistral-small',
         messages,
-        temperature: 0.3,
+        temperature: 0.1,
         response_format: { type: 'json_object' }
       },
       {
@@ -151,7 +201,10 @@ Respond with JSON in the same format as before.`;
       extracted_data: merged
     });
 
-    return result;
+    // Post-process: Try to extract missing information using pattern matching
+    const enhanced = enhanceExtractionWithPatterns(result, request.user_message);
+
+    return enhanced;
   } catch (error: any) {
     console.error('Mistral API error:', error.response?.data || error.message);
     throw new Error(`Failed to clarify entities: ${error.message}`);
@@ -211,6 +264,173 @@ function normalizeExtractionResponse(data: any): ExtractionResponse {
     clarifying_questions,
     message: data.message || 'Information extracted successfully.'
   };
+}
+
+function enhanceExtractionWithPatterns(response: ExtractionResponse, originalText: string): ExtractionResponse {
+  const text = originalText.toLowerCase();
+  const extracted = { ...response.extracted_data };
+  let updated = false;
+
+  // Extract case number patterns: "case 456", "case no 456", "case number 456", "456/2024"
+  if (!extracted.case_number) {
+    const casePatterns = [
+      /case\s+(?:no|number)?\s*:?\s*(\d+)/i,
+      /case\s+(\d+)/i,
+      /(\d+)\s+of\s+\d{4}/i,
+      /(\d+)\/\d{4}/i
+    ];
+    for (const pattern of casePatterns) {
+      const match = originalText.match(pattern);
+      if (match) {
+        extracted.case_number = match[1];
+        updated = true;
+        break;
+      }
+    }
+  }
+
+  // Extract case year patterns: "2024", "of 2024", "case 456/2024"
+  if (!extracted.case_year) {
+    const yearPatterns = [
+      /(\d{4})/,
+      /of\s+(\d{4})/i,
+      /\/(\d{4})/,
+      /case\s+\d+\s+of\s+(\d{4})/i
+    ];
+    for (const pattern of yearPatterns) {
+      const match = originalText.match(pattern);
+      if (match && parseInt(match[1]) >= 2000 && parseInt(match[1]) <= 2100) {
+        extracted.case_year = match[1];
+        updated = true;
+        break;
+      }
+    }
+  }
+
+  // Extract age patterns: "I'm 45", "age 45", "45 years", "45 years old"
+  if (!extracted.client_age) {
+    const agePatterns = [
+      /(?:i'?m|i am|age|aged)\s+(\d+)/i,
+      /(\d+)\s+years?\s+(?:old)?/i
+    ];
+    for (const pattern of agePatterns) {
+      const match = originalText.match(pattern);
+      if (match && parseInt(match[1]) >= 18 && parseInt(match[1]) <= 120) {
+        extracted.client_age = match[1];
+        updated = true;
+        break;
+      }
+    }
+  }
+
+  // Extract names after common phrases
+  if (!extracted.client_name) {
+    const namePatterns = [
+      /(?:my name is|i am|i'm|name is|i'm called)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/i,
+      /(?:client|plaintiff|appellant):\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/i
+    ];
+    for (const pattern of namePatterns) {
+      const match = originalText.match(pattern);
+      if (match && match[1].split(' ').length >= 2) {
+        extracted.client_name = match[1].trim();
+        updated = true;
+        break;
+      }
+    }
+  }
+
+  if (!extracted.advocate_name) {
+    const advocatePatterns = [
+      /(?:lawyer|advocate|attorney|counsel|my lawyer|my advocate)\s+(?:is|name is|:)?\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/i,
+      /(?:advocate|lawyer):\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/i
+    ];
+    for (const pattern of advocatePatterns) {
+      const match = originalText.match(pattern);
+      if (match && match[1].split(' ').length >= 2) {
+        extracted.advocate_name = match[1].trim();
+        updated = true;
+        break;
+      }
+    }
+  }
+
+  if (!extracted.opponent_name) {
+    const opponentPatterns = [
+      /(?:defendant|respondent|opponent|opposing party|against)\s+(?:is|name is|:)?\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/i,
+      /(?:defendant|respondent):\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/i
+    ];
+    for (const pattern of opponentPatterns) {
+      const match = originalText.match(pattern);
+      if (match && match[1].split(' ').length >= 2) {
+        extracted.opponent_name = match[1].trim();
+        updated = true;
+        break;
+      }
+    }
+  }
+
+  // Extract court name patterns
+  if (!extracted.court_name) {
+    const courtPatterns = [
+      /(?:court of|in the court of|at|court)\s+([A-Z][^,\.]+(?:Court|court)[^,\.]*)/i,
+      /([A-Z][^,\.]*(?:District|High|Supreme|Session|Magistrate)\s+Court[^,\.]*)/i
+    ];
+    for (const pattern of courtPatterns) {
+      const match = originalText.match(pattern);
+      if (match && match[1].includes('Court')) {
+        extracted.court_name = match[1].trim();
+        updated = true;
+        break;
+      }
+    }
+  }
+
+  // Extract fee patterns: "₹5000", "5000 rupees", "fee is 5000"
+  if (!extracted.agreed_fee) {
+    const feePatterns = [
+      /(?:fee|amount|rupees?|₹|rs\.?)\s*(?:is|of)?\s*:?\s*(\d+(?:,\d+)*(?:\.\d+)?)/i,
+      /(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:rupees?|₹|rs\.?)/i
+    ];
+    for (const pattern of feePatterns) {
+      const match = originalText.match(pattern);
+      if (match) {
+        extracted.agreed_fee = match[1].replace(/,/g, '');
+        updated = true;
+        break;
+      }
+    }
+  }
+
+  // Extract case type
+  if (!extracted.case_type) {
+    if (/\b(civil)\b/i.test(originalText)) {
+      extracted.case_type = 'civil';
+      updated = true;
+    } else if (/\b(criminal)\b/i.test(originalText)) {
+      extracted.case_type = 'criminal';
+      updated = true;
+    } else if (/\b(appeal)\b/i.test(originalText)) {
+      extracted.case_type = 'appeal';
+      updated = true;
+    }
+  }
+
+  // Recalculate missing fields if we updated anything
+  if (updated) {
+    const requiredFields = ['client_name', 'advocate_name', 'court_name', 'case_number', 'opponent_name', 'case_year'];
+    const missing_fields = requiredFields.filter(field => {
+      const value = extracted[field as keyof ExtractedData];
+      return !value || value.toString().trim() === '';
+    });
+
+    return {
+      ...response,
+      extracted_data: extracted,
+      missing_fields
+    };
+  }
+
+  return response;
 }
 
 function generateQuestionsForMissingFields(missingFields: string[], currentData: ExtractedData): string[] {
