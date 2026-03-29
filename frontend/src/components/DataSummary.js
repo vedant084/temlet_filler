@@ -112,3 +112,4 @@ const DataSummary = ({ data, isOpen, onToggle }) => {
 
 export default DataSummary;
 
+

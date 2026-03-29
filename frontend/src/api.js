@@ -34,3 +34,4 @@ export const downloadPDF = (pdfId) => {
   return `${API_BASE_URL}/pdf/${pdfId}`;
 };
 
+

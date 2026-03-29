@@ -1,16 +1,17 @@
 {
   "name": "vakalatnama-generator",
   "version": "1.0.0",
-  "description": "Automated Vakalatnama form generation using Mistral 7B API",
+  "description": "Automated Vakalatnama form generation using Ollama DeepSeek-R1 7B",
   "scripts": {
     "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
-    "dev:backend": "cd backend && npm run dev",
+    "dev:backend": "cd python-pdf-service && python -m uvicorn main:app --reload --host 0.0.0.0 --port 3001",
     "dev:frontend": "cd frontend && npm start",
-    "build": "cd backend && npm run build && cd ../frontend && npm run build",
-    "install:all": "cd backend && npm install && cd ../frontend && npm install"
+    "build": "cd frontend && npm run build",
+    "install:all": "npm install && python -m pip install -r requirements.txt && cd frontend && npm install"
   },
   "devDependencies": {
     "concurrently": "^8.2.2"
   }
 }
+
 
